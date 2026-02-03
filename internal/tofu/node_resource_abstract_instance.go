@@ -2078,32 +2078,32 @@ func (n *NodeAbstractResourceInstance) openEphemeralResource(ctx context.Context
 		configVal,
 		shared.EphemeralResourceHooks{
 			PreOpen: func(addr addrs.AbsResourceInstance) {
-				evalCtx.Hook(func(h Hook) (HookAction, error) {
+				_ = evalCtx.Hook(func(h Hook) (HookAction, error) {
 					return h.PreOpen(addr)
 				})
 			},
 			PostOpen: func(addr addrs.AbsResourceInstance, diags tfdiags.Diagnostics) {
-				evalCtx.Hook(func(h Hook) (HookAction, error) {
+				_ = evalCtx.Hook(func(h Hook) (HookAction, error) {
 					return h.PostOpen(addr, diags.Err())
 				})
 			},
 			PreRenew: func(addr addrs.AbsResourceInstance) {
-				evalCtx.Hook(func(h Hook) (HookAction, error) {
+				_ = evalCtx.Hook(func(h Hook) (HookAction, error) {
 					return h.PreRenew(addr)
 				})
 			},
 			PostRenew: func(addr addrs.AbsResourceInstance, diags tfdiags.Diagnostics) {
-				evalCtx.Hook(func(h Hook) (HookAction, error) {
+				_ = evalCtx.Hook(func(h Hook) (HookAction, error) {
 					return h.PostRenew(addr, diags.Err())
 				})
 			},
 			PreClose: func(addr addrs.AbsResourceInstance) {
-				evalCtx.Hook(func(h Hook) (HookAction, error) {
+				_ = evalCtx.Hook(func(h Hook) (HookAction, error) {
 					return h.PreClose(addr)
 				})
 			},
 			PostClose: func(addr addrs.AbsResourceInstance, diags tfdiags.Diagnostics) {
-				evalCtx.Hook(func(h Hook) (HookAction, error) {
+				_ = evalCtx.Hook(func(h Hook) (HookAction, error) {
 					return h.PostClose(addr, diags.Err())
 				})
 			},
