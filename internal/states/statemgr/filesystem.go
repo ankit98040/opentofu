@@ -191,9 +191,18 @@ func (s *Filesystem) PersistState(_ context.Context, schemas *tofu.Schemas) erro
 }
 
 func (s *Filesystem) persistState(schemas *tofu.Schemas) error {
-	// TODO: this should use a more robust method of writing state, by first
-	// writing to a temp file on the same filesystem, and renaming the file over
-	// the original.
+	// Write the state to a temporary file first, to avoid corrupting the
+	// original file if writing fails (e.g. disk full).
+	// We cannot use os.Rename or atomic file replacement here because we
+	// may be holding a lock on the file descriptor of s.stateFileOut, and
+	// on some platforms (Windows) you cannot rename over an open file,
+	// and on others (Unix) renaming replaces the inode and we lose our lock.
+	//
+	// Instead, we use a "Robust Write" pattern:
+	// 1. Write fully to deep temp file
+	// 2. Sync temp file
+	// 3. Truncate & Copy bytes to s.stateFileOut
+	// 4. Sync s.stateFileOut
 	if s.stateFileOut == nil {
 		if err := s.createStateFiles(); err != nil {
 			return nil
@@ -202,11 +211,6 @@ func (s *Filesystem) persistState(schemas *tofu.Schemas) error {
 			return nil
 		}
 	}
-	defer func() {
-		if err := s.stateFileOut.Sync(); err != nil {
-			log.Printf("[ERROR] Unable to sync statefile %s: %s", s.path, err.Error())
-		}
-	}()
 
 	if s.file == nil {
 		s.file = NewStateFile()
@@ -247,18 +251,16 @@ func (s *Filesystem) persistState(schemas *tofu.Schemas) error {
 		}
 	}
 
-	if _, err := s.stateFileOut.Seek(0, io.SeekStart); err != nil {
-		return err
+	// Create a temporary file provided by the OS
+	tmpFile, err := os.CreateTemp(filepath.Dir(s.path), "tofu-state-*.tmp")
+	if err != nil {
+		return fmt.Errorf("failed to create temporary state file: %w", err)
 	}
-	if err := s.stateFileOut.Truncate(0); err != nil {
-		return err
-	}
-
-	if state == nil {
-		// if we have no state, don't write anything else.
-		log.Print("[TRACE] statemgr.Filesystem: state is nil, so leaving the file empty")
-		return nil
-	}
+	tmpName := tmpFile.Name()
+	defer func() {
+		tmpFile.Close()
+		os.Remove(tmpName)
+	}()
 
 	if s.readFile == nil || !statefile.StatesMarshalEqual(s.file.State, s.readFile.State) {
 		s.file.Serial++
@@ -267,9 +269,39 @@ func (s *Filesystem) persistState(schemas *tofu.Schemas) error {
 		log.Print("[TRACE] statemgr.Filesystem: no state changes since last snapshot")
 	}
 
-	log.Printf("[TRACE] statemgr.Filesystem: writing snapshot at %s", s.path)
-	if err := statefile.Write(s.file, s.stateFileOut, s.encryption); err != nil {
+	log.Printf("[TRACE] statemgr.Filesystem: writing snapshot to temp file %s", tmpName)
+	if err := statefile.Write(s.file, tmpFile, s.encryption); err != nil {
+		return fmt.Errorf("failed to write state to temp file: %w", err)
+	}
+
+	// Sync the temp file to disk to ensure data is safe before copy
+	if err := tmpFile.Sync(); err != nil {
+		return fmt.Errorf("failed to sync temp state file: %w", err)
+	}
+
+	// Rewind temp file to start for copying
+	if _, err := tmpFile.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("failed to seek temp state file: %w", err)
+	}
+
+	// Prepare the persistent file
+	if _, err := s.stateFileOut.Seek(0, io.SeekStart); err != nil {
 		return err
+	}
+	if err := s.stateFileOut.Truncate(0); err != nil {
+		return err
+	}
+
+	log.Printf("[TRACE] statemgr.Filesystem: copying snapshot from %s to %s", tmpName, s.path)
+	if _, err := io.Copy(s.stateFileOut, tmpFile); err != nil {
+		return fmt.Errorf("failed to copy state from temp file to %s: %w", s.path, err)
+	}
+
+	// Sync the main file to verify it's persisted
+	if err := s.stateFileOut.Sync(); err != nil {
+		log.Printf("[ERROR] Unable to sync statefile %s: %s", s.path, err.Error())
+		// We don't return here because we've already written everything,
+		// but it's worth noting.
 	}
 
 	// Any future reads must come from the file we've now updated
